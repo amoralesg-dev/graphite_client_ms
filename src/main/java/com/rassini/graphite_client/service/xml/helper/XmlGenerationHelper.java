@@ -14,10 +14,26 @@ import com.rassini.graphite_client.repository.SuppliersRowRepository;
 @Service
 public class XmlGenerationHelper {
 
-    private final SuppliersRowRepository repository;
+    public static final long DEFAULT_LEGACY_PHASE_DELAY_MS = 30_000L;
 
+    @FunctionalInterface
+    public interface DelayStrategy {
+        void sleep(long millis) throws InterruptedException;
+    }
+
+    private final SuppliersRowRepository repository;
+    private final long legacyPhaseDelayMs;
+    private final DelayStrategy delayStrategy;
+
+    @org.springframework.beans.factory.annotation.Autowired
     public XmlGenerationHelper(SuppliersRowRepository repository) {
+        this(repository, DEFAULT_LEGACY_PHASE_DELAY_MS, Thread::sleep);
+    }
+
+    public XmlGenerationHelper(SuppliersRowRepository repository, long legacyPhaseDelayMs, DelayStrategy delayStrategy) {
         this.repository = repository;
+        this.legacyPhaseDelayMs = legacyPhaseDelayMs;
+        this.delayStrategy = delayStrategy != null ? delayStrategy : Thread::sleep;
     }
 
     /**
@@ -215,6 +231,184 @@ public class XmlGenerationHelper {
                 throw re;
             }
             throw new RuntimeException("Error generando XML: " + ex.getMessage(), ex);
+        }
+    }
+
+    public record LegacyXmlStep(String modeLabel, String outputFileName, Runnable xmlGenerationLogic) {}
+
+    /**
+     * Ejecuta la generación dual (CREATE + MODIFY) para un proveedor legacy como una sola operación lógica:
+     * 1) Fase CREATE (Busrel CREATE, Creditor CREATE)
+     * 2) Espera única de 30 segundos (30,000 ms) antes de iniciar MODIFY (ventana de separación para ingesta externa)
+     * 3) Fase MODIFY (Busrel MODIFY, Creditor MODIFY)
+     * - Si falla cualquier CREATE, no espera ni ejecuta MODIFY y marca ERROR.
+     * - Si se interrumpe la espera, restaura Thread.currentThread().interrupt(), no ejecuta MODIFY y marca ERROR.
+     */
+    public void executeLegacyDualGeneration(
+            SuppliersRowEntity supplier,
+            String outputDir,
+            boolean overwriteIfExists,
+            Logger log,
+            java.util.List<LegacyXmlStep> steps
+    ) {
+        Path targetDir = Paths.get(outputDir);
+        int[] counters = new int[2]; // [0]=generatedCount, [1]=skippedCount
+        java.util.List<String> failures = new java.util.ArrayList<>();
+        Throwable[] firstError = new Throwable[1];
+
+        java.util.List<LegacyXmlStep> createSteps = new java.util.ArrayList<>();
+        java.util.List<LegacyXmlStep> modifySteps = new java.util.ArrayList<>();
+        for (LegacyXmlStep step : steps) {
+            if (step.modeLabel() != null && step.modeLabel().endsWith("_CREATE")) {
+                createSteps.add(step);
+            } else {
+                modifySteps.add(step);
+            }
+        }
+
+        // 1. Fase CREATE
+        for (LegacyXmlStep step : createSteps) {
+            executeSingleLegacyStep(supplier, targetDir, overwriteIfExists, log, step, counters, failures, firstError);
+        }
+
+        if (!failures.isEmpty()) {
+            supplier.setXmlStatus(XmlStatus.ERROR);
+            repository.save(supplier);
+            log.error(
+                "[XML-LEGACY-ABORT] Fase CREATE falló para Supplier={}, ERP={}. Se omite espera de {} ms y fase MODIFY.",
+                supplier.getSupplierCode(),
+                supplier.getBusinessUnitCode(),
+                legacyPhaseDelayMs
+            );
+            throw new RuntimeException("Error en generación dual legacy [" + String.join("; ", failures) + "]", firstError[0]);
+        }
+
+        // 2. Espera única entre CREATE y MODIFY (30,000 ms en producción),
+        // exclusivamente cuando se acaba de completar una fase CREATE antes de MODIFY.
+        if (!createSteps.isEmpty() && !modifySteps.isEmpty() && legacyPhaseDelayMs > 0) {
+            log.info(
+                "[XML-LEGACY-CREATE-DONE] Fase CREATE completada para Supplier={}, ERP={}. Iniciando espera de {} ms antes de fase MODIFY.",
+                supplier.getSupplierCode(),
+                supplier.getBusinessUnitCode(),
+                legacyPhaseDelayMs
+            );
+            try {
+                delayStrategy.sleep(legacyPhaseDelayMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                supplier.setXmlStatus(XmlStatus.ERROR);
+                repository.save(supplier);
+                log.error(
+                    "[XML-LEGACY-INTERRUPTED] Generación legacy interrumpida durante la espera de {} ms entre CREATE y MODIFY. Supplier={}, ERP={}, ERP QAD={}. Se omite fase MODIFY.",
+                    legacyPhaseDelayMs,
+                    supplier.getSupplierCode(),
+                    supplier.getBusinessUnitCode(),
+                    supplier.getErpIdQad(),
+                    ie
+                );
+                throw new RuntimeException("Generación legacy interrumpida durante la espera entre CREATE y MODIFY", ie);
+            }
+        }
+
+        // 3. Fase MODIFY
+        for (LegacyXmlStep step : modifySteps) {
+            executeSingleLegacyStep(supplier, targetDir, overwriteIfExists, log, step, counters, failures, firstError);
+        }
+
+        if (!failures.isEmpty()) {
+            supplier.setXmlStatus(XmlStatus.ERROR);
+            repository.save(supplier);
+            throw new RuntimeException("Error en generación dual legacy [" + String.join("; ", failures) + "]", firstError[0]);
+        }
+
+        if (counters[0] > 0) {
+            supplier.setXmlStatus(XmlStatus.GENERATED);
+        } else if (counters[1] > 0) {
+            supplier.setXmlStatus(XmlStatus.GENERATED_PREV);
+        }
+        repository.save(supplier);
+    }
+
+    private void executeSingleLegacyStep(
+            SuppliersRowEntity supplier,
+            Path targetDir,
+            boolean overwriteIfExists,
+            Logger log,
+            LegacyXmlStep step,
+            int[] counters,
+            java.util.List<String> failures,
+            Throwable[] firstError
+    ) {
+        Path filePath = targetDir.resolve(step.outputFileName());
+        try {
+            boolean exists = Files.exists(filePath);
+            if (exists && !overwriteIfExists) {
+                counters[1]++;
+                log.info(
+                    "[XML-LEGACY-SKIP] mode={} file={} Supplier={}, ERP={}, ERP QAD={}. Se respeta idempotencia.",
+                    step.modeLabel(),
+                    filePath.toAbsolutePath(),
+                    supplier.getSupplierCode(),
+                    supplier.getBusinessUnitCode(),
+                    supplier.getErpIdQad()
+                );
+                return;
+            }
+
+            if (exists) {
+                log.info(
+                    "[XML-LEGACY-OVERWRITE] mode={} file={} Supplier={}, ERP={}, ERP QAD={}. Reemplazo seguro.",
+                    step.modeLabel(),
+                    filePath.toAbsolutePath(),
+                    supplier.getSupplierCode(),
+                    supplier.getBusinessUnitCode(),
+                    supplier.getErpIdQad()
+                );
+                Files.createDirectories(targetDir);
+                Path tempBackupPath = targetDir.resolve(step.outputFileName() + ".tmp_bak_" + java.util.UUID.randomUUID());
+                Files.move(filePath, tempBackupPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                try {
+                    step.xmlGenerationLogic().run();
+                    Files.deleteIfExists(tempBackupPath);
+                    counters[0]++;
+                } catch (Exception genEx) {
+                    if (Files.exists(tempBackupPath)) {
+                        try {
+                            Files.move(tempBackupPath, filePath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        } catch (Exception restoreEx) {
+                            log.error("[XML-LEGACY-RESTORE-ERROR] mode={} file={}", step.modeLabel(), filePath.toAbsolutePath(), restoreEx);
+                        }
+                    }
+                    throw genEx;
+                }
+            } else {
+                Files.createDirectories(targetDir);
+                step.xmlGenerationLogic().run();
+                counters[0]++;
+                log.info(
+                    "[XML-LEGACY-OK] mode={} file={} Supplier={}, ERP={}, ERP QAD={}.",
+                    step.modeLabel(),
+                    filePath.toAbsolutePath(),
+                    supplier.getSupplierCode(),
+                    supplier.getBusinessUnitCode(),
+                    supplier.getErpIdQad()
+                );
+            }
+        } catch (Exception ex) {
+            if (firstError[0] == null) {
+                firstError[0] = ex;
+            }
+            String failureDetail = step.modeLabel() + " (" + step.outputFileName() + "): " + ex.getMessage();
+            failures.add(failureDetail);
+            log.error(
+                "[XML-LEGACY-ERROR] mode={} file={} Supplier={}, ERP={}, ERP QAD={}. Error generando XML legacy.",
+                step.modeLabel(),
+                filePath.toAbsolutePath(),
+                supplier.getSupplierCode(),
+                supplier.getBusinessUnitCode(),
+                supplier.getErpIdQad(),
+                ex
+            );
         }
     }
 
