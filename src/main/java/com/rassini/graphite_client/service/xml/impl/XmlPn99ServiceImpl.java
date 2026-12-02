@@ -106,6 +106,37 @@ public class XmlPn99ServiceImpl implements XmlPn99Service {
                     // =========================
                     // BUSREL PN99
                     // =========================
+                    if (dto.isLegacy()) {
+                        com.rassini.graphite_client.dto.UpdateInfo initialDecision = catalogService.resolveUpdateInfo(supplier);
+                        boolean previouslyProcessed = !XMLConstants.CREATE.equalsIgnoreCase(initialDecision.getActivityCode());
+
+                        com.rassini.graphite_client.dto.UpdateInfo modifyInfo = com.rassini.graphite_client.dto.UpdateInfo.modify();
+                        XmlContext busrelModify = factory.buildBusrelContext(supplier, erp.getRassiniErpTaxClass(), txzone, modifyInfo);
+                        String busrelModifyFile = com.rassini.graphite_client.dto.UpdateInfo.appendSuffixBeforeExtension(busrelModify.getOutputFileName(), modifyInfo.legacyFileSuffix());
+                        CreditorXmlContext creditorModify = factory.buildCreditorContext(supplier, erp.getRassiniErpTaxClass(), txzone, modifyInfo);
+                        String creditorModifyFile = com.rassini.graphite_client.dto.UpdateInfo.appendSuffixBeforeExtension(creditorModify.getOutputFileName(), modifyInfo.legacyFileSuffix());
+
+                        java.util.List<XmlGenerationHelper.LegacyXmlStep> legacySteps = new java.util.ArrayList<>();
+                        if (!previouslyProcessed) {
+                            com.rassini.graphite_client.dto.UpdateInfo createInfo = com.rassini.graphite_client.dto.UpdateInfo.create();
+                            XmlContext busrelCreate = factory.buildBusrelContext(supplier, erp.getRassiniErpTaxClass(), txzone, createInfo);
+                            String busrelCreateFile = com.rassini.graphite_client.dto.UpdateInfo.appendSuffixBeforeExtension(busrelCreate.getOutputFileName(), createInfo.legacyFileSuffix());
+                            CreditorXmlContext creditorCreate = factory.buildCreditorContext(supplier, erp.getRassiniErpTaxClass(), txzone, createInfo);
+                            String creditorCreateFile = com.rassini.graphite_client.dto.UpdateInfo.appendSuffixBeforeExtension(creditorCreate.getOutputFileName(), createInfo.legacyFileSuffix());
+                            legacySteps.add(new XmlGenerationHelper.LegacyXmlStep("BUSREL_CREATE", busrelCreateFile,
+                                    () -> xmlTemplateEngine.generateBusinessRelationXml(XmlConstants.TEMPLATE_PN99_BUSREL, targetDir, busrelCreateFile, busrelCreate)));
+                            legacySteps.add(new XmlGenerationHelper.LegacyXmlStep("CREDITOR_CREATE", creditorCreateFile,
+                                    () -> xmlTemplateEngine.generateCreditorXml(XmlConstants.TEMPLATE_PN99_CREDITOR, targetDir, creditorCreateFile, creditorCreate)));
+                        }
+                        legacySteps.add(new XmlGenerationHelper.LegacyXmlStep("BUSREL_MODIFY", busrelModifyFile,
+                                () -> xmlTemplateEngine.generateBusinessRelationXml(XmlConstants.TEMPLATE_PN99_BUSREL, targetDir, busrelModifyFile, busrelModify)));
+                        legacySteps.add(new XmlGenerationHelper.LegacyXmlStep("CREDITOR_MODIFY", creditorModifyFile,
+                                () -> xmlTemplateEngine.generateCreditorXml(XmlConstants.TEMPLATE_PN99_CREDITOR, targetDir, creditorModifyFile, creditorModify)));
+
+                        xmlGenerationHelper.executeLegacyDualGeneration(supplier, targetDir, overwriteIfExists, log, legacySteps);
+                        return;
+                    }
+
                     // Decisión Create/Modify única, calculada ANTES de generar cualquier archivo
                     com.rassini.graphite_client.dto.UpdateInfo updateInfo = catalogService.resolveUpdateInfo(supplier);
 
