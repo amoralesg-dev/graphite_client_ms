@@ -35,12 +35,21 @@ public class XmlTemplateEngine {
             String outputDir,
             XmlContext ctx
     ) {
+        generateBusinessRelationXml(templatePath, outputDir, ctx.getOutputFileName(), ctx);
+    }
+
+    public void generateBusinessRelationXml(
+            String templatePath,
+            String outputDir,
+            String outputFileName,
+            XmlContext ctx
+    ) {
 
         log.info(
                 "[XML-ENGINE] BUSREL | template={} | dir={} | file={}",
                 templatePath,
                 outputDir,
-                ctx.getOutputFileName()
+                outputFileName
         );
 
         try (InputStream is = getClass().getClassLoader().getResourceAsStream(templatePath)) {
@@ -62,7 +71,7 @@ public class XmlTemplateEngine {
             // 4) Contact
             applySection(doc, "/BBusinessRelation/tBusinessRelation/tAddress/tContact", ctx.getContact());
 
-            write(doc, outputDir, ctx.getOutputFileName());
+            write(doc, outputDir, outputFileName);
 
         } catch (Exception e) {
             log.error("[XML] Error generando BUSREL XML", e);
@@ -78,12 +87,21 @@ public class XmlTemplateEngine {
             String outputDir,
             CreditorXmlContext ctx
     ) {
+        generateCreditorXml(templatePath, outputDir, ctx.getOutputFileName(), ctx);
+    }
+
+    public void generateCreditorXml(
+            String templatePath,
+            String outputDir,
+            String outputFileName,
+            CreditorXmlContext ctx
+    ) {
 
         log.info(
                 "[XML-ENGINE] CREDITOR | template={} | dir={} | file={}",
                 templatePath,
                 outputDir,
-                ctx.getOutputFileName()
+                outputFileName
         );
 
         try (InputStream is = getClass().getClassLoader().getResourceAsStream(templatePath)) {
@@ -100,7 +118,7 @@ public class XmlTemplateEngine {
             // Los campos fijos viven en ctx.getCreditor() (CreditorNodoXML)
             applySection(doc, "/BCreditor/tCreditor", ctx.getCreditor());
 
-            write(doc, outputDir, ctx.getOutputFileName());
+            write(doc, outputDir, outputFileName);
 
         } catch (Exception e) {
             log.error("[XML] Error generando CREDITOR XML", e);
