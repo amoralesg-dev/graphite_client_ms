@@ -140,5 +140,25 @@ public interface SuppliersRowRepository
 
       List<SuppliersRowEntity> findByErpIdQadIn(List<String> erpIds);
 
+      @Query("""
+         SELECT s
+         FROM SuppliersRowEntity s
+         WHERE (:supplierCode IS NULL OR LOWER(COALESCE(s.supplierCode, '')) LIKE CONCAT('%', :supplierCode, '%')
+                OR LOWER(COALESCE(s.erpIdQad, '')) LIKE CONCAT('%', :supplierCode, '%'))
+           AND (:supplierName IS NULL OR LOWER(COALESCE(s.supplierName, '')) LIKE CONCAT('%', :supplierName, '%'))
+           AND (:rfc IS NULL OR LOWER(COALESCE(s.rfc, '')) LIKE CONCAT('%', :rfc, '%'))
+           AND (:businessUnitCode IS NULL OR LOWER(COALESCE(s.businessUnitCode, '')) = :businessUnitCode)
+           AND (:q IS NULL OR LOWER(COALESCE(s.supplierCode, '')) LIKE CONCAT('%', :q, '%')
+                OR LOWER(COALESCE(s.erpIdQad, '')) LIKE CONCAT('%', :q, '%')
+                OR LOWER(COALESCE(s.supplierName, '')) LIKE CONCAT('%', :q, '%')
+                OR LOWER(COALESCE(s.rfc, '')) LIKE CONCAT('%', :q, '%'))
+      """)
+      org.springframework.data.domain.Page<SuppliersRowEntity> searchCatalog(
+            @Param("supplierCode") String supplierCode,
+            @Param("supplierName") String supplierName,
+            @Param("rfc") String rfc,
+            @Param("businessUnitCode") String businessUnitCode,
+            @Param("q") String q,
+            org.springframework.data.domain.Pageable pageable);
 
 }

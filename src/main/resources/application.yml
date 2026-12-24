@@ -10,6 +10,8 @@ graphite:
 
 
 app:
+  internal-api:
+    key: ${GRAPHITE_INTERNAL_API_KEY:}
   xml:
     output-path: ${XML_OUTPUT_PATH:C:/temp}
 
